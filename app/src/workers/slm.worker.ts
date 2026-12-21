@@ -139,9 +139,11 @@ let lastReportedProgress = 0;
 
 function createPipeline(modelRepo: string, device: 'webgpu' | 'wasm') {
   // dtype: 'q4' automatically resolves to onnx/model_q4.onnx matching OPFS cache keys.
+  // Never hit the network during inference; model weights must be downloaded explicitly via 'load'.
   return pipeline('text-generation', modelRepo, {
     dtype: 'q4',
     device,
+    local_files_only: true,
   });
 }
 

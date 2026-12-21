@@ -65,6 +65,7 @@ export function createHybridEngine(
           remoteDownUntil = 0;
           return result;
         } catch (err) {
+          if (signal?.aborted) throw err;
           remoteDownUntil = Date.now() + REMOTE_COOLDOWN_MS;
           const isTimeout =
             (err instanceof DOMException && err.name === 'AbortError') ||

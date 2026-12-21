@@ -212,12 +212,22 @@ export async function isSlmModelCached(modelId = 'HuggingFaceTB/SmolLM2-360M-Ins
     const storage = new OpfsStorage();
     const files = await storage.list('models');
     const segment = modelId.replace(/[^a-zA-Z0-9]/g, '_');
+    const matchesModel = (name: string) => name.includes(segment) || name.includes('SmolLM2-360M-Instruct');
+    let hasOnnx = false;
+    let hasConfig = false;
+    let hasTokenizer = false;
     for (const name of files) {
-      if ((name.includes(segment) || name.includes('SmolLM2-360M-Instruct')) && name.includes('model_q4.onnx')) {
+      if (!matchesModel(name)) continue;
+      if (name.includes('model_q4.onnx')) {
         const blob = await storage.read(`models/${name}`);
-        if (blob && blob.size > 300_000_000) return true;
+        if (blob && blob.size > 300_000_000) hasOnnx = true;
+      } else if (name.endsWith('_config.json') && !name.endsWith('_generation_config.json') && !name.endsWith('_tokenizer_config.json')) {
+        hasConfig = true;
+      } else if (name.endsWith('_tokenizer.json')) {
+        hasTokenizer = true;
       }
     }
+    return hasOnnx && hasConfig && hasTokenizer;
   } catch {
     // Return false on storage read failure
   }

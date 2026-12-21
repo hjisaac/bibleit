@@ -282,6 +282,12 @@ const routes = app
       body = {};
     }
     const q = (body.query ?? '').trim();
+    if (q.length > MAX_QUERY_LENGTH) {
+      return c.json(
+        { error: `Query exceeds maximum length of ${MAX_QUERY_LENGTH} characters` },
+        StatusCodes.BAD_REQUEST,
+      );
+    }
     const k = Math.min(Math.max(1, Number(body.k) || DEFAULT_SEARCH_K), MAX_SEARCH_K);
     const locale = body.locale || DEFAULT_LOCALE;
     const shouldTranslate = body.translate !== false;

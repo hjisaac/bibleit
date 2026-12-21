@@ -17,7 +17,7 @@ let extractorPromise: Promise<any> | null = null;
 let extractorModelId: string | null = null;
 let lastReportedProgress = 0;
 
-async function getExtractor(modelId: string) {
+async function getExtractor(modelId: string, localFilesOnly = false) {
   if (!modelId) {
     throw new Error('Missing modelId for feature-extraction pipeline');
   }
@@ -26,6 +26,7 @@ async function getExtractor(modelId: string) {
     lastReportedProgress = 0;
     extractorPromise = pipeline('feature-extraction', modelId, {
       dtype: 'q8',
+      local_files_only: localFilesOnly,
       progress_callback: (item: any) => {
         if (item.status === 'progress') {
           const isModel = Boolean(item.file && item.file.includes('.onnx'));
@@ -59,7 +60,7 @@ self.onmessage = async (e: MessageEvent) => {
 
   if (data.type === 'load') {
     try {
-      await getExtractor(data.modelId);
+      await getExtractor(data.modelId, false);
       self.postMessage({ type: 'progress', progress: 1.0 });
       self.postMessage({ type: 'loaded' });
     } catch (err) {
@@ -70,7 +71,7 @@ self.onmessage = async (e: MessageEvent) => {
     }
   } else if (data.type === 'embed') {
     try {
-      const extractor = await getExtractor(data.modelId);
+      const extractor = await getExtractor(data.modelId, true);
       const output = await extractor(data.text, { pooling: 'mean', normalize: true });
       const vector = output.data as Float32Array;
       self.postMessage({ type: 'embed_result', id: data.id, vector });
