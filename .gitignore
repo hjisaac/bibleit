@@ -286,3 +286,7 @@ TODO.md
 
 # Investigation & benchmark scratch scripts
 app/scripts/
+
+# Local documentation (keep only vocabulary.md tracked)
+docs/*
+!docs/vocabulary.md
