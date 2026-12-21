@@ -16,20 +16,11 @@ const DEFAULT_LOCATION: ReaderLocation = {
 };
 
 const DEFAULT_SAVED_VERSES: SavedVerse[] = [
-  {
-    id: '1',
-    book: 'PHP',
-    bookName: 'Philippians',
-    chapter: 4,
-    verse: 7,
-    citation: 'Philippians 4:7',
-    text: 'And the peace of God, which surpasses all understanding, will guard your hearts and your thoughts in Christ Jesus.',
-    savedAt: 1700000000000,
-  },
+  { id: '1', book: 'PHP', chapter: 4, verse: 7, savedAt: 1700000000000 },
 ];
 
 export const $readerLocation = persistentAtom<ReaderLocation>(
-  'bibleit_last_read',
+  'bibleit:activity:last_read',
   DEFAULT_LOCATION,
   {
     encode: JSON.stringify,
@@ -51,14 +42,25 @@ export const $readerLocation = persistentAtom<ReaderLocation>(
 );
 
 export const $savedVerses = persistentAtom<SavedVerse[]>(
-  'bibleit_saved_verses',
+  'bibleit:activity:saved_verses',
   DEFAULT_SAVED_VERSES,
   {
     encode: JSON.stringify,
     decode: (str) => {
       try {
         const parsed = JSON.parse(str);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter(
+              (v): v is SavedVerse =>
+                Boolean(v) &&
+                typeof v === 'object' &&
+                typeof v.book === 'string' &&
+                typeof v.chapter === 'number' &&
+                typeof v.verse === 'number',
+            )
+            .map(({ id, book, chapter, verse, savedAt }) => ({ id, book, chapter, verse, savedAt }));
+        }
       } catch {}
       return DEFAULT_SAVED_VERSES;
     },

@@ -25,9 +25,9 @@ import {
   SEARCH_STORAGE_KEY,
 } from '../stores/search';
 import { ScriptureOverviewCard } from './ScriptureOverviewCard';
-import { VoteButtons, type VoteDirection } from './VoteButtons';
-import { $locale, i18n } from '../stores/i18n';
-import { $activeTranslation } from '../stores/preferences';
+import type { VerseRef, VoteDirection } from '../core/types';
+import { $locale, i18n, isOnDeviceSupported } from '../stores/i18n';
+import { $activeTranslation, $telemetryEnabled, $queryTranslationEnabled } from '../stores/preferences';
 import { params } from '@nanostores/i18n';
 import en from '../locales/en.json';
 
@@ -58,14 +58,7 @@ interface SearchViewProps {
   onOpenStorage?: () => void;
   onDismissOnboarding?: () => void;
   onOpenReader: (book: string, chapter: number, verse: number) => void;
-  onSaveVerse?: (verse: {
-    book: string;
-    bookName: string;
-    chapter: number;
-    verse: number;
-    citation: string;
-    text: string;
-  }) => void;
+  onSaveVerse?: (verse: VerseRef) => void;
   onToast: (message: string) => void;
 }
 
@@ -117,52 +110,60 @@ interface ChunkSectionView {
   text: string;
 }
 
+function formatVerseScope(start: [number, number], end: [number, number]): string {
+  const isSameChapter = start[0] === end[0];
+  const isSameVerse = isSameChapter && start[1] === end[1];
+  if (isSameVerse) return `${start[1]}`;
+  if (isSameChapter) return `${start[1]}–${end[1]}`;
+  return `${start[0]}:${start[1]}–${end[0]}:${end[1]}`;
+}
+
 function getChunkSectionViews(
   p: ScoredPassage,
-  splitIdx?: number,
+  splitIndices?: number[],
   displayText?: string,
+  headingsMap?: Record<string, string>,
 ): ChunkSectionView[] {
+  const localize = (h?: string) => (h && headingsMap?.[h]) || h;
   const text = displayText ?? p.chunk.text;
   const headings = p.chunk.headings;
-  const isSameChapter = p.chunk.start[0] === p.chunk.end[0];
-  const isSameVerse = isSameChapter && p.chunk.start[1] === p.chunk.end[1];
-  const fullScope = isSameVerse
-    ? `${p.chunk.start[1]}`
-    : isSameChapter
-    ? `${p.chunk.start[1]}–${p.chunk.end[1]}`
-    : `${p.chunk.start[0]}:${p.chunk.start[1]}–${p.chunk.end[0]}:${p.chunk.end[1]}`;
+  const fullScope = formatVerseScope(p.chunk.start, p.chunk.end);
 
   if (!headings || headings.length <= 1) {
     return [
       {
-        heading: headings?.[0]?.[2],
+        heading: localize(headings?.[0]?.[2]),
         scope: fullScope,
         text,
       },
     ];
   }
 
-  // Multi-heading passages (e.g. Romans 13:8-14)
-  if (splitIdx && splitIdx > 0 && splitIdx < text.length) {
-    const h1 = headings[0]!;
-    const h2 = headings[1]!;
-    return [
-      {
-        heading: h1[2],
-        scope: `${p.chunk.start[1]}–${h2[1] - 1}`,
-        text: text.slice(0, splitIdx).trim(),
-      },
-      {
-        heading: h2[2],
-        scope: `${h2[1]}–${p.chunk.end[1]}`,
-        text: text.slice(splitIdx).trim(),
-      },
-    ];
+  // Multi-heading passages (2, 3, or 4 headings in corpus)
+  if (
+    splitIndices &&
+    splitIndices.length === headings.length - 1 &&
+    splitIndices.every((idx, i) => idx > (i === 0 ? 0 : splitIndices[i - 1]!) && idx < text.length)
+  ) {
+    return headings.map((h, i) => {
+      const startIdx = i === 0 ? 0 : splitIndices[i - 1]!;
+      const endIdx = i === headings.length - 1 ? text.length : splitIndices[i]!;
+      const secStart: [number, number] = i === 0 ? p.chunk.start : [h[0], h[1]];
+      const nextH = headings[i + 1];
+      const secEnd: [number, number] = nextH
+        ? [nextH[0], Math.max(1, nextH[1] - 1)]
+        : p.chunk.end;
+      return {
+        heading: localize(h[2]),
+        scope: formatVerseScope(secStart, secEnd),
+        text: text.slice(startIdx, endIdx).trim(),
+      };
+    });
   }
 
   return [
     {
-      heading: headings[0]![2],
+      heading: localize(headings[0]![2]),
       scope: fullScope,
       text,
     },
@@ -200,6 +201,8 @@ export function SearchView({
   const tt = useStore(messages);
   const currentLocale = useStore($locale);
   const activeTranslation = useStore($activeTranslation);
+  const isTelemetryEnabled = useStore($telemetryEnabled);
+  const isQueryTranslationEnabled = useStore($queryTranslationEnabled);
   const suggestions = getSearchSuggestions(currentLocale);
   const popularTopics = getPopularTopics(currentLocale);
   const [initialSearch] = useState(() => $lastSearch.get());
@@ -207,21 +210,35 @@ export function SearchView({
   const [passages, setPassages] = useState<ScoredPassage[]>(initialSearch.passages);
   const [searchOrigin, setSearchOrigin] = useState<SearchOriginEnum | undefined>(() => initialSearch.origin);
   const [searchDurationMs, setSearchDurationMs] = useState<number | null>(() => initialSearch.durationMs ?? null);
+  const [translatedQuery, setTranslatedQuery] = useState<string | undefined>(() => initialSearch.translatedQuery);
+  const [translatedBy, setTranslatedBy] = useState<string | undefined>(() => initialSearch.translatedBy);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const lastSubmittedQueryRef = useRef(initialSearch.query);
   const [expandedCardKey, setExpandedCardKey] = useState<string | null>(null);
-  const [cardVotes, setCardVotes] = useState<Record<string, VoteDirection>>({});
-  const [overviewVote, setOverviewVote] = useState<VoteDirection | null>(null);
+  const [searchFeedbackVote, setSearchFeedbackVote] = useState<VoteDirection | null>(null);
   const [localizedTexts, setLocalizedTexts] = useState<Record<string, string>>({});
   const [surroundingVerses, setSurroundingVerses] = useState<
     Record<string, { prev?: string; next?: string }>
   >({});
-  const [splitPoints, setSplitPoints] = useState<Record<string, number>>({});
+  const [splitPoints, setSplitPoints] = useState<Record<string, number[]>>({});
+  const [headingsMap, setHeadingsMap] = useState<Record<string, string> | undefined>(undefined);
+
+  useEffect(() => {
+    if (currentLocale !== 'fr') {
+      setHeadingsMap(undefined);
+      return;
+    }
+    let cancelled = false;
+    void import('../locales/headings.fr.json').then((mod) => {
+      if (!cancelled) setHeadingsMap(mod.default);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentLocale]);
 
   const getDisplayText = (p: ScoredPassage): string =>
-    activeTranslation === DEFAULT_TRANSLATION
-      ? p.chunk.text
-      : (localizedTexts[`${activeTranslation}:${getChunkKey(p.chunk)}`] ?? p.chunk.text);
+    localizedTexts[`${activeTranslation}:${getChunkKey(p.chunk)}`] ?? p.chunk.text;
 
   const [answerText, setAnswerText] = useState<string>(initialSearch.answerText);
   const [synthesisModel, setSynthesisModel] = useState<string | null>(
@@ -245,6 +262,7 @@ export function SearchView({
   }, []);
 
   const searchRunIdRef = useRef(0);
+  const synthesisRunIdRef = useRef(0);
 
   const prevOfflineTextStatusRef = useRef(offlineTextStatus);
   useEffect(() => {
@@ -265,43 +283,62 @@ export function SearchView({
     }
   }, []);
 
+  const recordSearchOutcome = (
+    trimmed: string,
+    res: Awaited<ReturnType<typeof engine.retrieve>>,
+    duration: number,
+  ) => {
+    setSearchDurationMs(duration);
+    setPassages(res.passages);
+    setSearchOrigin(res.origin);
+    setTranslatedQuery(res.translatedQuery);
+    setTranslatedBy(res.translatedBy);
+    telemetry?.capture('search', {
+      query: trimmed,
+      locale: currentLocale,
+      origin: res.origin ?? 'local',
+      duration_ms: duration,
+      result_count: res.passages.length,
+      translated_query: res.translatedQuery,
+      translated_by: res.translatedBy,
+      detected_language: res.detectedLanguage,
+      detection_method: res.detectionMethod,
+      translation_bypass_reason: res.translationBypassReason,
+      query_translation_enabled: isQueryTranslationEnabled,
+      is_scripture_reference: res.parsedRefs.length > 0,
+    });
+    if (res.fallbackReason === 'timeout') {
+      onToast(tt.toastServerTimeout);
+    } else if (res.fallbackReason === 'error') {
+      onToast(tt.toastServerUnreachable);
+    }
+  };
+
   const runSearch = (targetQuery: string) => {
     const trimmed = targetQuery.trim();
     const runId = ++searchRunIdRef.current;
+    synthesisRunIdRef.current++;
     if (!trimmed) {
       setPassages([]);
       setSearchOrigin(undefined);
       setSearchDurationMs(null);
+      setTranslatedQuery(undefined);
+      setTranslatedBy(undefined);
       setIsSearching(false);
       setHasSearched(false);
       return;
     }
     setIsSearching(true);
     setPassages([]);
-    setCardVotes({});
-    setOverviewVote(null);
+    setSearchFeedbackVote(null);
     setHasSearched(true);
     const startTime = performance.now();
-    void engine
-      .retrieve(trimmed)
+    const searchPromise = engine.retrieve(trimmed);
+    void searchPromise
       .then((res) => {
         if (searchRunIdRef.current === runId) {
           const duration = Math.round(performance.now() - startTime);
-          setSearchDurationMs(duration);
-          setPassages(res.passages);
-          setSearchOrigin(res.origin);
-          telemetry?.capture('search', {
-            query: trimmed,
-            locale: currentLocale,
-            origin: res.origin ?? 'local',
-            duration_ms: duration,
-            result_count: res.passages.length,
-          });
-          if (res.fallbackReason === 'timeout') {
-            onToast(tt.toastServerTimeout);
-          } else if (res.fallbackReason === 'error') {
-            onToast(tt.toastServerUnreachable);
-          }
+          recordSearchOutcome(trimmed, res, duration);
         }
       })
       .catch((err) => {
@@ -380,8 +417,21 @@ export function SearchView({
       model: synthesisModel ?? undefined,
       ttftMs: synthesisTtftMs ?? undefined,
       tokensPerSec: synthesisTokensPerSec ?? undefined,
+      translatedQuery,
+      translatedBy,
     });
-  }, [query, passages, answerText, searchOrigin, searchDurationMs, synthesisModel, synthesisTtftMs, synthesisTokensPerSec]);
+  }, [
+    query,
+    passages,
+    answerText,
+    searchOrigin,
+    searchDurationMs,
+    synthesisModel,
+    synthesisTtftMs,
+    synthesisTokensPerSec,
+    translatedQuery,
+    translatedBy,
+  ]);
 
   useEffect(() => {
     if (!isAiEnabled) {
@@ -394,13 +444,30 @@ export function SearchView({
     }
   }, [isAiEnabled]);
 
-  // Resolve retrieved passage text into the active translation (e.g., WEB -> LSG).
+  const prevTranslationRef = useRef(activeTranslation);
+  const prevLocaleRef = useRef(currentLocale);
   useEffect(() => {
-    if (activeTranslation === DEFAULT_TRANSLATION || passages.length === 0) return;
+    if (prevTranslationRef.current !== activeTranslation || prevLocaleRef.current !== currentLocale) {
+      prevTranslationRef.current = activeTranslation;
+      prevLocaleRef.current = currentLocale;
+      synthesisRunIdRef.current++;
+      setIsSynthesizing(false);
+      setAnswerText('');
+      setSynthesisError(null);
+      setSynthesisModel(null);
+      setSynthesisTtftMs(null);
+      setSynthesisTokensPerSec(null);
+    }
+  }, [activeTranslation, currentLocale]);
+
+  // Resolve passage text into the active translation (e.g., WEB -> LSG) and re-hydrate restored passages.
+  useEffect(() => {
+    const stale = passages.filter((p) => activeTranslation !== DEFAULT_TRANSLATION || !p.chunk.text);
+    if (stale.length === 0) return;
 
     let cancelled = false;
     void Promise.all(
-      passages.map(async (p) => {
+      stale.map(async (p) => {
         const cacheKey = `${activeTranslation}:${getChunkKey(p.chunk)}`;
         const text = await resolvePassageText(p.chunk.book, p.chunk.start, p.chunk.end, activeTranslation);
         return text ? ([cacheKey, text] as const) : null;
@@ -460,16 +527,23 @@ export function SearchView({
       const key = getChunkKey(p.chunk);
       const cacheKey = `${activeTranslation}:${key}`;
       if (splitPoints[cacheKey] !== undefined) continue;
-      const displayText =
-        activeTranslation === DEFAULT_TRANSLATION ? p.chunk.text : (localizedTexts[cacheKey] ?? p.chunk.text);
-      const h2 = p.chunk.headings![1]!;
-      void resolveVerseText(p.chunk.book, h2[0], h2[1], activeTranslation).then((vText) => {
-        if (!isSubscribed || !vText) return;
-        const snippet = vText.trim().slice(0, 20);
-        const idx = displayText.indexOf(snippet);
-        if (idx > 0) {
-          setSplitPoints((prev) => ({ ...prev, [cacheKey]: idx }));
+      const displayText = localizedTexts[cacheKey] ?? p.chunk.text;
+      const boundaryHeadings = p.chunk.headings!.slice(1);
+      void Promise.all(
+        boundaryHeadings.map((h) => resolveVerseText(p.chunk.book, h[0], h[1], activeTranslation)),
+      ).then((vTexts) => {
+        if (!isSubscribed) return;
+        const indices: number[] = [];
+        let searchFrom = 1;
+        for (const vText of vTexts) {
+          if (!vText) return;
+          const snippet = vText.trim().slice(0, 20);
+          const idx = displayText.indexOf(snippet, searchFrom);
+          if (idx <= 0) return;
+          indices.push(idx);
+          searchFrom = idx + 1;
         }
+        setSplitPoints((prev) => ({ ...prev, [cacheKey]: indices }));
       });
     }
 
@@ -494,50 +568,28 @@ export function SearchView({
     setExpandedCardKey((prev) => (prev === key ? null : key));
   };
 
-  const handleVotePassage = (p: ScoredPassage, rank: number, direction: VoteDirection) => {
-    const key = getChunkKey(p.chunk);
-    const nextVote = cardVotes[key] === direction ? undefined : direction;
-    setCardVotes((prev) => {
-      const updated = { ...prev };
-      if (nextVote) updated[key] = nextVote;
-      else delete updated[key];
-      return updated;
+  const handleSearchFeedback = (direction: VoteDirection) => {
+    setSearchFeedbackVote(direction);
+    onToast(tt.searchFeedbackThanks);
+    telemetry?.capture('search_feedback', {
+      query: lastSubmittedQueryRef.current || query.trim(),
+      vote: direction,
+      result_count: passages.length,
+      locale: currentLocale,
     });
-    if (nextVote) {
-      telemetry?.capture('passage_feedback', {
-        query: lastSubmittedQueryRef.current || query.trim(),
-        ref: formatCitation(p.chunk.book, p.chunk.start, p.chunk.end, 'en'),
-        rank,
-        vote: nextVote,
-        locale: currentLocale,
-      });
-    }
-  };
-
-  const handleVoteOverview = (direction: VoteDirection) => {
-    const nextVote = overviewVote === direction ? null : direction;
-    setOverviewVote(nextVote);
-    if (nextVote) {
-      telemetry?.capture('overview_feedback', {
-        query: lastSubmittedQueryRef.current || query.trim(),
-        model: synthesisModel ?? 'unknown',
-        vote: nextVote,
-        locale: currentLocale,
-      });
-    }
   };
 
   const handleSynthesize = async () => {
     const trimmed = query.trim();
     if (!trimmed || isSynthesizing || !isAiEnabled) return;
+    const runId = ++synthesisRunIdRef.current;
     lastSubmittedQueryRef.current = trimmed;
     setIsPanelOpen(false);
     inputRef.current?.blur();
     setIsSynthesizing(true);
     setIsSearching(true);
     setPassages([]);
-    setCardVotes({});
-    setOverviewVote(null);
+    setSearchFeedbackVote(null);
     setAnswerText('');
     setSynthesisModel(null);
     setSynthesisError(null);
@@ -549,23 +601,11 @@ export function SearchView({
     try {
       const startTime = performance.now();
       const res = await engine.retrieve(trimmed);
+      if (synthesisRunIdRef.current !== runId) return;
+
       const duration = Math.round(performance.now() - startTime);
-      setSearchDurationMs(duration);
-      setPassages(res.passages);
-      setSearchOrigin(res.origin);
       setIsSearching(false);
-      telemetry?.capture('search', {
-        query: trimmed,
-        locale: currentLocale,
-        origin: res.origin ?? 'local',
-        duration_ms: duration,
-        result_count: res.passages.length,
-      });
-      if (res.fallbackReason === 'timeout') {
-        onToast(tt.toastServerTimeout);
-      } else if (res.fallbackReason === 'error') {
-        onToast(tt.toastServerUnreachable);
-      }
+      recordSearchOutcome(trimmed, res, duration);
       if (res.passages.length === 0) {
         if (res.origin !== SearchOriginEnum.REMOTE && offlineTextStatus !== PackageStatusEnum.DOWNLOADED) {
           onToast(tt.toastNotDownloaded);
@@ -582,19 +622,26 @@ export function SearchView({
             return text ? { ...p, chunk: { ...p.chunk, text } } : p;
           }),
         );
+        if (synthesisRunIdRef.current !== runId) return;
         contextForAnswer = { ...res, passages: [...localizedTop, ...res.passages.slice(5)] };
       }
 
       const streamStartTime = performance.now();
       let firstTokenTime: number | null = null;
       let totalChars = 0;
-      const stream = engine.answerProvider.answer(trimmed, contextForAnswer, (meta) => {
+      const onMeta = (meta: { model?: string; provider?: string }) => {
+        if (synthesisRunIdRef.current !== runId) return;
         const modelName = meta.model || meta.provider;
         if (modelName) setSynthesisModel(modelName);
-      });
+      };
+      const stream =
+        currentLocale && currentLocale !== 'en'
+          ? engine.answerProvider.answer(trimmed, contextForAnswer, onMeta, currentLocale)
+          : engine.answerProvider.answer(trimmed, contextForAnswer, onMeta);
       let receivedAny = false;
       let tokenCount = 0;
       for await (const chunk of stream) {
+        if (synthesisRunIdRef.current !== runId) break;
         receivedAny = true;
         tokenCount++;
         if (firstTokenTime === null) {
@@ -604,6 +651,7 @@ export function SearchView({
         totalChars += chunk.length;
         setAnswerText((prev) => stripPreamble(prev + chunk));
       }
+      if (synthesisRunIdRef.current !== runId) return;
       if (firstTokenTime !== null) {
         const generationDurationSec = (performance.now() - firstTokenTime) / 1000;
         const tokens = Math.max(tokenCount, Math.round(totalChars / 4));
@@ -617,18 +665,21 @@ export function SearchView({
         onToast(tt.toastAiOverviewUnavailable);
       }
     } catch (err) {
+      if (synthesisRunIdRef.current !== runId) return;
       console.error('[SearchView] AI overview failed:', err);
       onToast(tt.toastAiOverviewUnavailable);
     } finally {
-      setIsSearching(false);
-      setIsSynthesizing(false);
+      if (synthesisRunIdRef.current === runId) {
+        setIsSearching(false);
+        setIsSynthesizing(false);
+      }
     }
   };
 
   return (
     <section class="flex-1 flex flex-col px-4 sm:px-8 pt-4 sm:pt-5 pb-24 sm:pb-24 overflow-y-auto overscroll-y-contain max-w-2xl mx-auto w-full">
       {/* Offline Storage Status Banner / Super Tiny Reminder */}
-      {offlineTextStatus !== PackageStatusEnum.DOWNLOADED && (
+      {isOnDeviceSupported(currentLocale) && offlineTextStatus !== PackageStatusEnum.DOWNLOADED && (
         !hasSeenOnboarding ? (
           <div
             class="mb-3.5 sm:mb-4 px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2.5 animate-fadeIn shrink-0 transition-all bg-amber-500/[0.07] border-amber-500/25"
@@ -776,6 +827,7 @@ export function SearchView({
               onClick={(e) => {
                 e.stopPropagation();
                 searchRunIdRef.current++;
+                synthesisRunIdRef.current++;
                 setQuery('');
                 setSearchDurationMs(null);
                 inputRef.current?.focus();
@@ -989,7 +1041,7 @@ export function SearchView({
               {!isOnline ? tt.offlineTitle : tt.serviceUnavailableTitle}
             </p>
             <p class="text-xs" style={{ color: 'var(--text-muted)' }}>
-              {tt.offlineDesc}
+              {isOnDeviceSupported(currentLocale) ? tt.offlineDesc : tt.offlineDescUnsupportedLocale}
             </p>
           </div>
         ) : (
@@ -1036,8 +1088,6 @@ export function SearchView({
         isSynthesisCollapsed={isSynthesisCollapsed}
         onToggleCollapse={() => setIsSynthesisCollapsed(!isSynthesisCollapsed)}
         onDismissError={() => setSynthesisError(null)}
-        vote={overviewVote}
-        onVote={handleVoteOverview}
         narrator={narrator}
         narrationState={narrationState}
         firstPassage={passages[0]}
@@ -1089,7 +1139,7 @@ export function SearchView({
           const isExpanded = expandedCardKey === chunkKey;
           const refString = formatCitation(p.chunk.book, p.chunk.start, p.chunk.end, currentLocale);
           const displayText = getDisplayText(p);
-          const sections = getChunkSectionViews(p, splitPoints[transKey], displayText);
+          const sections = getChunkSectionViews(p, splitPoints[transKey], displayText, headingsMap);
 
           const isSaved =
             savedVerses?.some(
@@ -1209,15 +1259,7 @@ export function SearchView({
                     <button
                       type="button"
                       onClick={() => {
-                        const bookName = getLocalizedBookName(p.chunk.book, currentLocale);
-                        onSaveVerse({
-                          book: p.chunk.book,
-                          bookName,
-                          chapter: p.chunk.start[0],
-                          verse: p.chunk.start[1],
-                          citation: refString,
-                          text: displayText,
-                        });
+                        onSaveVerse({ book: p.chunk.book, chapter: p.chunk.start[0], verse: p.chunk.start[1] });
                       }}
                       title={isSaved ? tt.removeFromBookmarksTitle : tt.saveToBookmarksTitle}
                       class="p-1 rounded hover:opacity-75 transition-opacity"
@@ -1238,13 +1280,6 @@ export function SearchView({
                       </svg>
                     </button>
                   )}
-
-                  <VoteButtons
-                    vote={cardVotes[chunkKey]}
-                    onVote={(direction) => handleVotePassage(p, cardIdx, direction)}
-                    helpfulTitle={tt.voteHelpfulTitle}
-                    notHelpfulTitle={tt.voteNotHelpfulTitle}
-                  />
                 </div>
               </div>
 
@@ -1359,6 +1394,34 @@ export function SearchView({
             </article>
           );
         })}
+
+        {/* End-of-Results Relevance Feedback (Borderless Editorial Colophon) */}
+        {isTelemetryEnabled && passages.length > 0 && !isSearching && !isSynthesizing && !searchFeedbackVote && (
+          <div class="pt-5 pb-2 flex flex-col items-center justify-center text-xs text-center transition-colors">
+            <div class="flex flex-wrap items-center justify-center gap-1.5" style={{ color: 'var(--text-subtle)' }}>
+              <span>{tt.searchFeedbackPrompt}</span>
+              <span class="inline-flex items-center gap-1.5 font-medium ml-1">
+                <button
+                  type="button"
+                  onClick={() => handleSearchFeedback('up')}
+                  class="hover:underline transition-opacity py-0.5 px-1 rounded"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {tt.searchFeedbackYes}
+                </button>
+                <span aria-hidden="true" style={{ color: 'var(--text-subtle)' }}>·</span>
+                <button
+                  type="button"
+                  onClick={() => handleSearchFeedback('down')}
+                  class="hover:underline transition-opacity py-0.5 px-1 rounded"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {tt.searchFeedbackNo}
+                </button>
+              </span>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

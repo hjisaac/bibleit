@@ -1,10 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/preact';
 import { SearchView } from '../src/components/SearchView';
+import { SEARCH_STORAGE_KEY } from '../src/stores/search';
 import { createHybridEngine } from '../src/adapters/hybrid-engine';
 import { RemoteEngine } from '../src/adapters/remote-engine';
 import type { SearchEngine, AudioNarrator } from '../src/core/ports';
 import type { ComponentProps } from 'preact';
+import { seedLastSearch } from './helpers/last-search';
+
+vi.mock('../src/adapters/book-store', async (orig) => {
+  const { mockBookStore } = await import('./helpers/last-search');
+  return mockBookStore(orig as () => Promise<Record<string, unknown>>);
+});
 import { getChunkKey, PackageStatusEnum, type ScoredPassage } from '../src/core/types';
 
 type SearchViewProps = ComponentProps<typeof SearchView>;
@@ -80,15 +87,8 @@ describe('SearchView Result Cards & User Actions', () => {
 
   function renderSearchView(overrides: Partial<SearchViewProps> = {}) {
     // Pre-populate search in localStorage if not already provided
-    if (!localStorage.getItem('bibleit_last_search')) {
-      localStorage.setItem(
-        'bibleit_last_search',
-        JSON.stringify({
-          query: 'peace and joy',
-          passages: samplePassages,
-          answerText: '',
-        })
-      );
+    if (!localStorage.getItem(SEARCH_STORAGE_KEY)) {
+      seedLastSearch({ query: 'peace and joy', passages: samplePassages, answerText: '' });
     }
 
     const props: SearchViewProps = {
@@ -110,16 +110,18 @@ describe('SearchView Result Cards & User Actions', () => {
     return { ...rendered, props };
   }
 
-  it('renders passage citation, heading badge, and passage text', () => {
+  it('renders passage citation, heading badge, and passage text', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     expect(screen.getByText('Philippians 4:4–7')).toBeDefined();
     expect(screen.getByText('Rejoice in the Lord')).toBeDefined();
     expect(screen.getByText(/Rejoice in the Lord always/)).toBeDefined();
   });
 
-  it('triggers audio narration with correct passage payload when clicking listen', () => {
+  it('triggers audio narration with correct passage payload when clicking listen', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     const listenButton = screen.getByLabelText('Listen to Philippians 4:4–7');
     fireEvent.click(listenButton);
@@ -150,7 +152,6 @@ describe('SearchView Result Cards & User Actions', () => {
         book: 'PHP',
         chapter: 4,
         verse: 4,
-        citation: 'Philippians 4:4–7',
       })
     );
   });
@@ -164,46 +165,37 @@ describe('SearchView Result Cards & User Actions', () => {
     expect(onOpenReaderSpy).toHaveBeenCalledWith('PHP', 4, 4);
   });
 
-  it('captures passage_feedback and toggles pressed state when voting thumbs up or down', () => {
+  it('captures search_feedback, fires toast and removes prompt from the results feed', () => {
     const captureSpy = vi.fn();
-    renderSearchView({ telemetry: { capture: captureSpy } });
+    renderSearchView({ telemetry: { capture: captureSpy }, onToast: onToastSpy });
 
-    const upBtn = screen.getByTitle('Relevant passage');
-    const downBtn = screen.getByTitle('Not relevant');
-    expect(upBtn.getAttribute('aria-pressed')).toBe('false');
+    // Passage cards themselves have no vote buttons
+    expect(screen.queryByTitle('Relevant passage')).toBeNull();
+    expect(screen.queryByTitle('Not relevant')).toBeNull();
 
-    fireEvent.click(upBtn);
-    expect(upBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(captureSpy).toHaveBeenCalledWith('passage_feedback', {
+    const yesBtn = screen.getByText('Yes, helpful');
+    expect(screen.getByText('Not quite')).toBeDefined();
+
+    fireEvent.click(yesBtn);
+    expect(captureSpy).toHaveBeenCalledWith('search_feedback', {
       query: 'peace and joy',
-      ref: 'Philippians 4:4–7',
-      rank: 0,
       vote: 'up',
+      result_count: 1,
       locale: 'en',
     });
 
-    fireEvent.click(downBtn);
-    expect(downBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(upBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(captureSpy).toHaveBeenCalledWith('passage_feedback', {
-      query: 'peace and joy',
-      ref: 'Philippians 4:4–7',
-      rank: 0,
-      vote: 'down',
-      locale: 'en',
-    });
+    // Toast is displayed
+    expect(onToastSpy).toHaveBeenCalledWith('Thank you for your feedback!');
 
-    // Clicking active vote again clears selection without emitting another event
-    captureSpy.mockClear();
-    fireEvent.click(downBtn);
-    expect(downBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(captureSpy).not.toHaveBeenCalled();
+    // Once voted, the question and buttons disappear completely from the DOM
+    expect(screen.queryByText('Yes, helpful')).toBeNull();
+    expect(screen.queryByText('Not quite')).toBeNull();
+    expect(screen.queryByText('Did these passages answer your search?')).toBeNull();
   });
 
-  it('captures overview_feedback when rating Grounded Summary', () => {
-    const captureSpy = vi.fn();
+  it('renders Grounded Summary card without vote buttons', () => {
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
         query: 'peace and joy',
         passages: samplePassages,
@@ -212,21 +204,14 @@ describe('SearchView Result Cards & User Actions', () => {
       }),
     );
 
-    renderSearchView({ isAiEnabled: true, telemetry: { capture: captureSpy } });
-
-    const upBtn = screen.getByTitle('Helpful summary');
-    fireEvent.click(upBtn);
-    expect(upBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(captureSpy).toHaveBeenCalledWith('overview_feedback', {
-      query: 'peace and joy',
-      model: 'SmolLM2-360M',
-      vote: 'up',
-      locale: 'en',
-    });
+    renderSearchView({ isAiEnabled: true });
+    expect(screen.queryByTitle('Helpful summary')).toBeNull();
+    expect(screen.queryByTitle('Not helpful')).toBeNull();
   });
 
-  it('renders passage with collapsed height by default and expands with inside-scroll on toggle', () => {
+  it('renders passage with collapsed height by default and expands with inside-scroll on toggle', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     const expandBtn = screen.getByText('+ Expand passage');
     expect(expandBtn).toBeDefined();
@@ -245,7 +230,7 @@ describe('SearchView Result Cards & User Actions', () => {
     expect(textContainer.className).toContain('overflow-y-auto');
   });
 
-  it('ensures only one card is expanded at a time across multiple results', () => {
+  it('ensures only one card is expanded at a time across multiple results', async () => {
     const twoPassages: ScoredPassage[] = [
       samplePassages[0]!,
       {
@@ -262,16 +247,11 @@ describe('SearchView Result Cards & User Actions', () => {
       },
     ];
 
-    localStorage.setItem(
-      'bibleit_last_search',
-      JSON.stringify({
-        query: 'love and joy',
-        passages: twoPassages,
-        answerText: '',
-      })
-    );
+    seedLastSearch({ query: 'love and joy', passages: twoPassages, answerText: '' });
 
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
+    await screen.findAllByText(/Owe no one anything/);
 
     const expandButtons = screen.getAllByText('+ Expand passage');
     expect(expandButtons.length).toBe(2);
@@ -296,8 +276,9 @@ describe('SearchView Result Cards & User Actions', () => {
     expect(card2Text.className).toContain('max-h-96');
   });
 
-  it('automatically expands card when audio narration starts', () => {
+  it('automatically expands card when audio narration starts', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     const textContainer = screen.getByText(/Rejoice in the Lord always/).closest('[class*="transition-[max-height]"]')!;
     expect(textContainer.className).toContain('max-h-36');
@@ -328,7 +309,7 @@ describe('SearchView Result Cards & User Actions', () => {
     };
 
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
         query: 'love your neighbor',
         passages: [multiHeadingPassage],
@@ -382,7 +363,7 @@ describe('SearchView Result Cards & User Actions', () => {
     };
 
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
         query: 'peace and joy',
         passages: [samplePassages[0]!, passage2],
@@ -483,7 +464,7 @@ describe('SearchView Result Cards & User Actions', () => {
 
   it('automatically refreshes and retrieves passages when offlineTextStatus transitions to DOWNLOADED', async () => {
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({ query: 'love your neighbor', passages: [], answerText: '' })
     );
 
@@ -510,7 +491,7 @@ describe('SearchView Result Cards & User Actions', () => {
 
   it('re-runs a persisted empty search on remount when text is already downloaded', async () => {
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({ query: 'love your neighbor', passages: [], answerText: '', origin: 'local' })
     );
 
@@ -525,7 +506,7 @@ describe('SearchView Result Cards & User Actions', () => {
 
   it('renders search timing and source telemetry when isInspectorMode is enabled', () => {
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
         query: 'rejoice',
         passages: samplePassages,
@@ -545,7 +526,7 @@ describe('SearchView Result Cards & User Actions', () => {
 
   it('renders TTFT and throughput tok/s in Inspector Mode when available', () => {
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
         query: 'peace',
         passages: samplePassages,
@@ -595,7 +576,7 @@ describe('SearchView Result Cards & User Actions', () => {
 
   it('renders Grounded Summary badge with restored palette styling', () => {
     localStorage.setItem(
-      'bibleit_last_search',
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
         query: 'peace',
         passages: samplePassages,
@@ -633,6 +614,61 @@ describe('SearchView Result Cards & User Actions', () => {
         'Search server timed out: showing on-device results',
       );
     });
+  });
+
+  it('localizes pericope headings to French when locale is fr', async () => {
+    const { $isMultilingualEnabled, $localeSetting } = await import('../src/stores/i18n');
+    const prevMulti = $isMultilingualEnabled.get();
+    const prevLocale = $localeSetting.get();
+    $isMultilingualEnabled.set(true);
+    $localeSetting.set('fr');
+
+    try {
+      renderSearchView();
+      expect(await screen.findByText('Réjouissez-vous dans le Seigneur')).toBeDefined();
+    } finally {
+      $localeSetting.set(prevLocale);
+      $isMultilingualEnabled.set(prevMulti);
+    }
+  });
+
+  it('renders all headings for passages with 3 or more headings', async () => {
+    const { verses } = await import('./helpers/last-search');
+    verses.set('MAT:5:13', 'You are the salt of the earth.');
+    verses.set('MAT:5:14', 'You are the light of the world.');
+
+    const threeHeadingPassage: ScoredPassage = {
+      chunk: {
+        id: 5001,
+        book: 'MAT',
+        start: [5, 1],
+        end: [5, 16],
+        headings: [
+          [5, 1, 'The Beatitudes'],
+          [5, 13, 'Salt of the Earth'],
+          [5, 14, 'Light of the World'],
+        ],
+        text: 'Seeing the multitudes, he went up onto the mountain. You are the salt of the earth. You are the light of the world.',
+      },
+      score: 0.92,
+      source: 'semantic',
+    };
+
+    retrieveSpy.mockResolvedValueOnce({
+      query: 'salt and light',
+      passages: [threeHeadingPassage],
+      sources: { reference: [], lexical: [], semantic: [threeHeadingPassage] },
+      parsedRefs: [],
+    });
+
+    renderSearchView({ isAiEnabled: false });
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.input(input, { target: { value: 'salt and light' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(await screen.findByText('The Beatitudes')).toBeDefined();
+    expect(await screen.findByText('Salt of the Earth')).toBeDefined();
+    expect(await screen.findByText('Light of the World')).toBeDefined();
   });
 });
 

@@ -103,7 +103,33 @@ describe('WorkerSlmAnswerProvider', () => {
     }).rejects.toThrow('WASM crash');
   });
 
-  it('detects model in OPFS if model_q4.onnx is present with valid size', async () => {
+  it('detects model in OPFS if model_q4.onnx, config.json, and tokenizer.json are present', async () => {
+    const mockFileHandle = {
+      getFile: vi.fn(async () => ({ size: 387_943_246 })),
+    };
+    const mockDirHandle = {
+      keys: async function* () {
+        yield 'HuggingFaceTB_SmolLM2-360M-Instruct_resolve_main_config.json';
+        yield 'HuggingFaceTB_SmolLM2-360M-Instruct_resolve_main_tokenizer.json';
+        yield 'HuggingFaceTB_SmolLM2-360M-Instruct_resolve_main_onnx_model_q4.onnx';
+      },
+      getFileHandle: vi.fn(async () => mockFileHandle),
+    };
+    const mockRoot = {
+      getDirectoryHandle: vi.fn(async () => mockDirHandle),
+    };
+    vi.stubGlobal('navigator', {
+      storage: {
+        getDirectory: vi.fn(async () => mockRoot),
+      },
+    });
+
+    const { isSlmModelCached } = await import('../src/adapters/worker-slm-answer-provider');
+    const cached = await isSlmModelCached();
+    expect(cached).toBe(true);
+  });
+
+  it('returns false in isSlmModelCached when config or tokenizer is missing', async () => {
     const mockFileHandle = {
       getFile: vi.fn(async () => ({ size: 387_943_246 })),
     };
@@ -123,8 +149,7 @@ describe('WorkerSlmAnswerProvider', () => {
     });
 
     const { isSlmModelCached } = await import('../src/adapters/worker-slm-answer-provider');
-    const cached = await isSlmModelCached();
-    expect(cached).toBe(true);
+    expect(await isSlmModelCached()).toBe(false);
   });
 
   it('clears model files from OPFS on clearSlmModelCache', async () => {

@@ -102,11 +102,8 @@ describe('ReaderView - Parallel Border & Saved Verse Behavior', () => {
       {
         id: '1',
         book: 'PHP',
-        bookName: 'Philippians',
         chapter: 4,
         verse: 7,
-        citation: 'Philippians 4:7',
-        text: 'And the peace of God, which surpasses all understanding.',
         savedAt: Date.now(),
       },
     ];

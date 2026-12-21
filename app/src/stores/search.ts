@@ -1,8 +1,8 @@
 import { persistentAtom } from '@nanostores/persistent';
-import type { ScoredPassage, SearchOriginEnum } from '../core/types';
+import type { RawChunk, ScoredPassage, SearchOriginEnum } from '../core/types';
 
-export const SEARCH_HISTORY_KEY = 'bibleit_search_history';
-export const SEARCH_STORAGE_KEY = 'bibleit_last_search';
+export const SEARCH_HISTORY_KEY = 'bibleit:activity:search_history';
+export const SEARCH_STORAGE_KEY = 'bibleit:ui:last_search';
 export const MAX_HISTORY_ITEMS = 3;
 
 export interface StoredSearch {
@@ -15,6 +15,8 @@ export interface StoredSearch {
   durationMs?: number;
   ttftMs?: number;
   tokensPerSec?: number;
+  translatedQuery?: string;
+  translatedBy?: string;
 }
 
 const DEFAULT_STORED_SEARCH: StoredSearch = {
@@ -69,18 +71,25 @@ export const $searchHistory = createPersistentStore<string[]>(
   },
 );
 
+// Passage text is canonical corpus data: persist only chunk pointers, re-hydrate on restore.
+function stripChunkText(passages: ScoredPassage[]): (Omit<ScoredPassage, 'chunk'> & { chunk: RawChunk })[] {
+  return passages.map(({ chunk: { text: _text, ...pointer }, ...rest }) => ({ ...rest, chunk: pointer }));
+}
+
 export const $lastSearch = createPersistentStore<StoredSearch>(
   SEARCH_STORAGE_KEY,
   DEFAULT_STORED_SEARCH,
   {
-    encode: JSON.stringify,
+    encode: (v) => JSON.stringify({ ...v, passages: stripChunkText(v.passages) }),
     decode: (raw) => {
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed.query === 'string') {
           return {
             query: parsed.query,
-            passages: Array.isArray(parsed.passages) ? parsed.passages : [],
+            passages: Array.isArray(parsed.passages)
+              ? parsed.passages.map((p: ScoredPassage) => ({ ...p, chunk: { ...p.chunk, text: '' } }))
+              : [],
             answerText: typeof parsed.answerText === 'string' ? parsed.answerText : '',
             origin: parsed.origin,
             durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : undefined,
@@ -88,6 +97,8 @@ export const $lastSearch = createPersistentStore<StoredSearch>(
             model: typeof parsed.model === 'string' ? parsed.model : undefined,
             ttftMs: typeof parsed.ttftMs === 'number' ? parsed.ttftMs : undefined,
             tokensPerSec: typeof parsed.tokensPerSec === 'number' ? parsed.tokensPerSec : undefined,
+            translatedQuery: typeof parsed.translatedQuery === 'string' ? parsed.translatedQuery : undefined,
+            translatedBy: typeof parsed.translatedBy === 'string' ? parsed.translatedBy : undefined,
           };
         }
       } catch {

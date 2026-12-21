@@ -1,22 +1,23 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/preact';
+import { render, screen, fireEvent, waitFor } from '@testing-library/preact';
 import { SavedView, type SavedVerse } from '../src/components/SavedView';
+
+vi.mock('../src/adapters/book-store', () => ({
+  resolveVerseText: async () => 'For God so loved the world...',
+}));
 
 const mockVerses: SavedVerse[] = [
   {
     id: 'JHN.3.16',
     book: 'JHN',
-    bookName: 'John',
     chapter: 3,
     verse: 16,
-    citation: 'John 3:16',
-    text: 'For God so loved the world...',
     savedAt: 1234567890,
   },
 ];
 
 describe('SavedView Component', () => {
-  it('renders saved verses and handles unsave directly without navigation', () => {
+  it('renders saved verses and handles unsave directly without navigation', async () => {
     const handleOpen = vi.fn();
     const handleUnsave = vi.fn();
 
@@ -29,7 +30,7 @@ describe('SavedView Component', () => {
     );
 
     expect(screen.getByText('John 3:16')).toBeTruthy();
-    expect(screen.getByText('"For God so loved the world..."')).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('"For God so loved the world..."')).toBeTruthy());
 
     const unbookmarkBtn = screen.getByTitle('Remove from bookmarks');
     expect(unbookmarkBtn).toBeTruthy();
