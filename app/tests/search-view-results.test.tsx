@@ -6,6 +6,12 @@ import { createHybridEngine } from '../src/adapters/hybrid-engine';
 import { RemoteEngine } from '../src/adapters/remote-engine';
 import type { SearchEngine, AudioNarrator } from '../src/core/ports';
 import type { ComponentProps } from 'preact';
+import { seedLastSearch } from './helpers/last-search';
+
+vi.mock('../src/adapters/book-store', async (orig) => {
+  const { mockBookStore } = await import('./helpers/last-search');
+  return mockBookStore(orig as () => Promise<Record<string, unknown>>);
+});
 import { getChunkKey, PackageStatusEnum, type ScoredPassage } from '../src/core/types';
 
 type SearchViewProps = ComponentProps<typeof SearchView>;
@@ -82,14 +88,7 @@ describe('SearchView Result Cards & User Actions', () => {
   function renderSearchView(overrides: Partial<SearchViewProps> = {}) {
     // Pre-populate search in localStorage if not already provided
     if (!localStorage.getItem(SEARCH_STORAGE_KEY)) {
-      localStorage.setItem(
-        SEARCH_STORAGE_KEY,
-        JSON.stringify({
-          query: 'peace and joy',
-          passages: samplePassages,
-          answerText: '',
-        })
-      );
+      seedLastSearch({ query: 'peace and joy', passages: samplePassages, answerText: '' });
     }
 
     const props: SearchViewProps = {
@@ -111,16 +110,18 @@ describe('SearchView Result Cards & User Actions', () => {
     return { ...rendered, props };
   }
 
-  it('renders passage citation, heading badge, and passage text', () => {
+  it('renders passage citation, heading badge, and passage text', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     expect(screen.getByText('Philippians 4:4–7')).toBeDefined();
     expect(screen.getByText('Rejoice in the Lord')).toBeDefined();
     expect(screen.getByText(/Rejoice in the Lord always/)).toBeDefined();
   });
 
-  it('triggers audio narration with correct passage payload when clicking listen', () => {
+  it('triggers audio narration with correct passage payload when clicking listen', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     const listenButton = screen.getByLabelText('Listen to Philippians 4:4–7');
     fireEvent.click(listenButton);
@@ -151,7 +152,6 @@ describe('SearchView Result Cards & User Actions', () => {
         book: 'PHP',
         chapter: 4,
         verse: 4,
-        citation: 'Philippians 4:4–7',
       })
     );
   });
@@ -209,8 +209,9 @@ describe('SearchView Result Cards & User Actions', () => {
     expect(screen.queryByTitle('Not helpful')).toBeNull();
   });
 
-  it('renders passage with collapsed height by default and expands with inside-scroll on toggle', () => {
+  it('renders passage with collapsed height by default and expands with inside-scroll on toggle', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     const expandBtn = screen.getByText('+ Expand passage');
     expect(expandBtn).toBeDefined();
@@ -229,7 +230,7 @@ describe('SearchView Result Cards & User Actions', () => {
     expect(textContainer.className).toContain('overflow-y-auto');
   });
 
-  it('ensures only one card is expanded at a time across multiple results', () => {
+  it('ensures only one card is expanded at a time across multiple results', async () => {
     const twoPassages: ScoredPassage[] = [
       samplePassages[0]!,
       {
@@ -246,16 +247,11 @@ describe('SearchView Result Cards & User Actions', () => {
       },
     ];
 
-    localStorage.setItem(
-      SEARCH_STORAGE_KEY,
-      JSON.stringify({
-        query: 'love and joy',
-        passages: twoPassages,
-        answerText: '',
-      })
-    );
+    seedLastSearch({ query: 'love and joy', passages: twoPassages, answerText: '' });
 
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
+    await screen.findAllByText(/Owe no one anything/);
 
     const expandButtons = screen.getAllByText('+ Expand passage');
     expect(expandButtons.length).toBe(2);
@@ -280,8 +276,9 @@ describe('SearchView Result Cards & User Actions', () => {
     expect(card2Text.className).toContain('max-h-96');
   });
 
-  it('automatically expands card when audio narration starts', () => {
+  it('automatically expands card when audio narration starts', async () => {
     renderSearchView();
+    await screen.findAllByText(/Rejoice in the Lord always/);
 
     const textContainer = screen.getByText(/Rejoice in the Lord always/).closest('[class*="transition-[max-height]"]')!;
     expect(textContainer.className).toContain('max-h-36');

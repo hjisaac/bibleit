@@ -31,6 +31,7 @@ import {
   ThemeEnum,
   type Manifest,
   type NarrationState,
+  type VerseRef,
 } from './core/types';
 import { useStore } from '@nanostores/preact';
 import {
@@ -492,14 +493,7 @@ export function App(): JSX.Element {
     handleTabChange(ViewTabEnum.READER);
   };
 
-  const handleSaveVerse = (verse: {
-    book: string;
-    bookName: string;
-    chapter: number;
-    verse: number;
-    citation: string;
-    text: string;
-  }) => {
+  const handleSaveVerse = (verse: VerseRef) => {
     setSavedVerses((prev) => {
       const exists = prev.some(
         (v) => v.book === verse.book && v.chapter === verse.chapter && v.verse === verse.verse,

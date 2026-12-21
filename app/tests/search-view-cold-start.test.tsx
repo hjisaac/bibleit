@@ -6,6 +6,12 @@ import { PackageStatusEnum } from '../src/core/types';
 import { getPopularTopics } from '../src/core/starter-topics';
 import type { SearchEngine } from '../src/core/ports';
 import type { ComponentProps } from 'preact';
+import { seedLastSearch } from './helpers/last-search';
+
+vi.mock('../src/adapters/book-store', async (orig) => {
+  const { mockBookStore } = await import('./helpers/last-search');
+  return mockBookStore(orig as () => Promise<Record<string, unknown>>);
+});
 
 type SearchViewProps = ComponentProps<typeof SearchView>;
 
@@ -74,7 +80,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
     expect(screen.queryByText(/Search by book & verse reference/)).toBeNull();
   });
 
-  it('restores previously saved search state for returning users', () => {
+  it('restores previously saved search state for returning users', async () => {
     const storedState = {
       query: 'Saved custom search',
       passages: [
@@ -92,13 +98,13 @@ describe('SearchView Cold Start and Search Persistence', () => {
       ],
       answerText: 'Saved synthesis explanation',
     };
-    localStorage.setItem(SEARCH_STORAGE_KEY, JSON.stringify(storedState));
+    seedLastSearch(storedState);
 
     renderSearchView();
 
     const input = screen.getByRole('textbox') as HTMLInputElement;
     expect(input.value).toBe('Saved custom search');
-    expect(screen.getByText('For God so loved the world...')).toBeTruthy();
+    expect(await screen.findByText('For God so loved the world...')).toBeTruthy();
     expect(screen.getByText('Saved synthesis explanation')).toBeTruthy();
     expect(retrieveSpy).not.toHaveBeenCalled();
   });
@@ -279,7 +285,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
       passages: [],
       answerText: 'Jesus taught that our Heavenly Father knows all our needs.',
     };
-    localStorage.setItem(SEARCH_STORAGE_KEY, JSON.stringify(storedState));
+    seedLastSearch(storedState);
 
     renderSearchView();
 
@@ -328,7 +334,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
       passages: [],
       answerText: 'Jesus taught that our Heavenly Father knows all our needs.',
     };
-    localStorage.setItem(SEARCH_STORAGE_KEY, JSON.stringify(storedState));
+    seedLastSearch(storedState);
 
     renderSearchView({ narrator: mockNarrator });
 
@@ -385,7 +391,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
     });
   });
 
-  it('opens Panel P when focusing the search input on an existing search', () => {
+  it('opens Panel P when focusing the search input on an existing search', async () => {
     const storedState = {
       query: 'Saved custom search',
       passages: [
@@ -403,13 +409,13 @@ describe('SearchView Cold Start and Search Persistence', () => {
       ],
       answerText: '',
     };
-    localStorage.setItem(SEARCH_STORAGE_KEY, JSON.stringify(storedState));
+    seedLastSearch(storedState);
 
     renderSearchView();
 
     // Initially Panel P is closed, results are visible
     expect(screen.queryByText('Suggestions')).toBeNull();
-    expect(screen.getByText('For God so loved the world...')).toBeTruthy();
+    expect(await screen.findByText('For God so loved the world...')).toBeTruthy();
 
     // Focus input
     const input = screen.getByRole('textbox') as HTMLInputElement;
@@ -417,12 +423,12 @@ describe('SearchView Cold Start and Search Persistence', () => {
 
     // Panel P is now open, old results still unremoved
     expect(screen.getByText('Suggestions')).toBeTruthy();
-    expect(screen.getByText('For God so loved the world...')).toBeTruthy();
+    expect(await screen.findByText('For God so loved the world...')).toBeTruthy();
 
     // Blur closes Panel P while keeping previous results visible
     fireEvent.blur(input);
     expect(screen.queryByText('Suggestions')).toBeNull();
-    expect(screen.getByText('For God so loved the world...')).toBeTruthy();
+    expect(await screen.findByText('For God so loved the world...')).toBeTruthy();
   });
 
   it('auto-focuses on empty landing, hides Panel P on blur, and prevents premature blur when clicking chips', () => {
@@ -449,7 +455,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
     expect(screen.getByText('Popular Topics')).toBeTruthy();
   });
 
-  it('keeps previous results and shows Panel P when clearing the query', () => {
+  it('keeps previous results and shows Panel P when clearing the query', async () => {
     const storedState = {
       query: 'John 3:16',
       passages: [
@@ -467,7 +473,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
       ],
       answerText: '',
     };
-    localStorage.setItem(SEARCH_STORAGE_KEY, JSON.stringify(storedState));
+    seedLastSearch(storedState);
 
     renderSearchView();
 
@@ -478,7 +484,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
     expect(input.value).toBe('');
     // Old results still in DOM following Panel P
     expect(screen.getByText('Suggestions')).toBeTruthy();
-    expect(screen.getByText('For God so loved the world...')).toBeTruthy();
+    expect(await screen.findByText('For God so loved the world...')).toBeTruthy();
   });
 
   it('closes Panel P and runs search when Enter key is pressed', () => {
@@ -487,7 +493,7 @@ describe('SearchView Cold Start and Search Persistence', () => {
       passages: [],
       answerText: '',
     };
-    localStorage.setItem(SEARCH_STORAGE_KEY, JSON.stringify(storedState));
+    seedLastSearch(storedState);
 
     renderSearchView();
 

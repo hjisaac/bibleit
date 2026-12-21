@@ -25,7 +25,7 @@ import {
   SEARCH_STORAGE_KEY,
 } from '../stores/search';
 import { ScriptureOverviewCard } from './ScriptureOverviewCard';
-import type { VoteDirection } from '../core/types';
+import type { VerseRef, VoteDirection } from '../core/types';
 import { $locale, i18n, isOnDeviceSupported } from '../stores/i18n';
 import { $activeTranslation, $telemetryEnabled, $queryTranslationEnabled } from '../stores/preferences';
 import { params } from '@nanostores/i18n';
@@ -58,14 +58,7 @@ interface SearchViewProps {
   onOpenStorage?: () => void;
   onDismissOnboarding?: () => void;
   onOpenReader: (book: string, chapter: number, verse: number) => void;
-  onSaveVerse?: (verse: {
-    book: string;
-    bookName: string;
-    chapter: number;
-    verse: number;
-    citation: string;
-    text: string;
-  }) => void;
+  onSaveVerse?: (verse: VerseRef) => void;
   onToast: (message: string) => void;
 }
 
@@ -222,9 +215,7 @@ export function SearchView({
   const [splitPoints, setSplitPoints] = useState<Record<string, number>>({});
 
   const getDisplayText = (p: ScoredPassage): string =>
-    activeTranslation === DEFAULT_TRANSLATION
-      ? p.chunk.text
-      : (localizedTexts[`${activeTranslation}:${getChunkKey(p.chunk)}`] ?? p.chunk.text);
+    localizedTexts[`${activeTranslation}:${getChunkKey(p.chunk)}`] ?? p.chunk.text;
 
   const [answerText, setAnswerText] = useState<string>(initialSearch.answerText);
   const [synthesisModel, setSynthesisModel] = useState<string | null>(
@@ -269,6 +260,37 @@ export function SearchView({
     }
   }, []);
 
+  const recordSearchOutcome = (
+    trimmed: string,
+    res: Awaited<ReturnType<typeof engine.retrieve>>,
+    duration: number,
+  ) => {
+    setSearchDurationMs(duration);
+    setPassages(res.passages);
+    setSearchOrigin(res.origin);
+    setTranslatedQuery(res.translatedQuery);
+    setTranslatedBy(res.translatedBy);
+    telemetry?.capture('search', {
+      query: trimmed,
+      locale: currentLocale,
+      origin: res.origin ?? 'local',
+      duration_ms: duration,
+      result_count: res.passages.length,
+      translated_query: res.translatedQuery,
+      translated_by: res.translatedBy,
+      detected_language: res.detectedLanguage,
+      detection_method: res.detectionMethod,
+      translation_bypass_reason: res.translationBypassReason,
+      query_translation_enabled: isQueryTranslationEnabled,
+      is_scripture_reference: res.parsedRefs.length > 0,
+    });
+    if (res.fallbackReason === 'timeout') {
+      onToast(tt.toastServerTimeout);
+    } else if (res.fallbackReason === 'error') {
+      onToast(tt.toastServerUnreachable);
+    }
+  };
+
   const runSearch = (targetQuery: string) => {
     const trimmed = targetQuery.trim();
     const runId = ++searchRunIdRef.current;
@@ -293,29 +315,7 @@ export function SearchView({
       .then((res) => {
         if (searchRunIdRef.current === runId) {
           const duration = Math.round(performance.now() - startTime);
-          setSearchDurationMs(duration);
-          setPassages(res.passages);
-          setSearchOrigin(res.origin);
-          setTranslatedQuery(res.translatedQuery);
-          setTranslatedBy(res.translatedBy);
-          telemetry?.capture('search', {
-            query: trimmed,
-            locale: currentLocale,
-            origin: res.origin ?? 'local',
-            duration_ms: duration,
-            result_count: res.passages.length,
-            translated_query: res.translatedQuery,
-            translated_by: res.translatedBy,
-            detected_language: res.detectedLanguage,
-            translation_bypass_reason: res.translationBypassReason,
-            query_translation_enabled: isQueryTranslationEnabled,
-            is_scripture_reference: res.parsedRefs.length > 0,
-          });
-          if (res.fallbackReason === 'timeout') {
-            onToast(tt.toastServerTimeout);
-          } else if (res.fallbackReason === 'error') {
-            onToast(tt.toastServerUnreachable);
-          }
+          recordSearchOutcome(trimmed, res, duration);
         }
       })
       .catch((err) => {
@@ -437,13 +437,14 @@ export function SearchView({
     }
   }, [activeTranslation, currentLocale]);
 
-  // Resolve retrieved passage text into the active translation (e.g., WEB -> LSG).
+  // Resolve passage text into the active translation (e.g., WEB -> LSG) and re-hydrate restored passages.
   useEffect(() => {
-    if (activeTranslation === DEFAULT_TRANSLATION || passages.length === 0) return;
+    const stale = passages.filter((p) => activeTranslation !== DEFAULT_TRANSLATION || !p.chunk.text);
+    if (stale.length === 0) return;
 
     let cancelled = false;
     void Promise.all(
-      passages.map(async (p) => {
+      stale.map(async (p) => {
         const cacheKey = `${activeTranslation}:${getChunkKey(p.chunk)}`;
         const text = await resolvePassageText(p.chunk.book, p.chunk.start, p.chunk.end, activeTranslation);
         return text ? ([cacheKey, text] as const) : null;
@@ -504,7 +505,7 @@ export function SearchView({
       const cacheKey = `${activeTranslation}:${key}`;
       if (splitPoints[cacheKey] !== undefined) continue;
       const displayText =
-        activeTranslation === DEFAULT_TRANSLATION ? p.chunk.text : (localizedTexts[cacheKey] ?? p.chunk.text);
+        localizedTexts[cacheKey] ?? p.chunk.text;
       const h2 = p.chunk.headings![1]!;
       void resolveVerseText(p.chunk.book, h2[0], h2[1], activeTranslation).then((vText) => {
         if (!isSubscribed || !vText) return;
@@ -573,31 +574,8 @@ export function SearchView({
       if (synthesisRunIdRef.current !== runId) return;
 
       const duration = Math.round(performance.now() - startTime);
-      setSearchDurationMs(duration);
-      setPassages(res.passages);
-      setSearchOrigin(res.origin);
-      setTranslatedQuery(res.translatedQuery);
-      setTranslatedBy(res.translatedBy);
       setIsSearching(false);
-      telemetry?.capture('search', {
-        query: trimmed,
-        locale: currentLocale,
-        origin: res.origin ?? 'local',
-        duration_ms: duration,
-        result_count: res.passages.length,
-        translated_query: res.translatedQuery,
-        translated_by: res.translatedBy,
-        detected_language: res.detectedLanguage,
-        detection_method: res.detectionMethod,
-        translation_bypass_reason: res.translationBypassReason,
-        query_translation_enabled: isQueryTranslationEnabled,
-        is_scripture_reference: res.parsedRefs.length > 0,
-      });
-      if (res.fallbackReason === 'timeout') {
-        onToast(tt.toastServerTimeout);
-      } else if (res.fallbackReason === 'error') {
-        onToast(tt.toastServerUnreachable);
-      }
+      recordSearchOutcome(trimmed, res, duration);
       if (res.passages.length === 0) {
         if (res.origin !== SearchOriginEnum.REMOTE && offlineTextStatus !== PackageStatusEnum.DOWNLOADED) {
           onToast(tt.toastNotDownloaded);
@@ -1251,15 +1229,7 @@ export function SearchView({
                     <button
                       type="button"
                       onClick={() => {
-                        const bookName = getLocalizedBookName(p.chunk.book, currentLocale);
-                        onSaveVerse({
-                          book: p.chunk.book,
-                          bookName,
-                          chapter: p.chunk.start[0],
-                          verse: p.chunk.start[1],
-                          citation: refString,
-                          text: displayText,
-                        });
+                        onSaveVerse({ book: p.chunk.book, chapter: p.chunk.start[0], verse: p.chunk.start[1] });
                       }}
                       title={isSaved ? tt.removeFromBookmarksTitle : tt.saveToBookmarksTitle}
                       class="p-1 rounded hover:opacity-75 transition-opacity"

@@ -6,17 +6,12 @@ import { $activeTranslation } from '../stores/preferences';
 import { getLocalizedBookName } from '@bibleit/engine';
 import { resolveVerseText } from '../adapters/book-store';
 import en from '../locales/en.json';
+import type { VerseRef } from '../core/types';
 
 export const messages = i18n('saved/view', en['saved/view']);
 
-export interface SavedVerse {
+export interface SavedVerse extends VerseRef {
   id: string;
-  book: string;
-  bookName: string;
-  chapter: number;
-  verse: number;
-  citation: string;
-  text: string;
   savedAt: number;
 }
 
@@ -45,9 +40,9 @@ function SavedVerseCard({
   onOpenVerse,
   onUnsaveVerse,
 }: SavedVerseCardProps): JSX.Element {
-  const [displayText, setDisplayText] = useState<string>(item.text);
+  const [displayText, setDisplayText] = useState<string>('');
 
-  // Sync displayed text with active translation while preserving fallback to stored text
+  // Only the verse pointer is persisted; text is hydrated from the active translation
   useEffect(() => {
     let cancelled = false;
     resolveVerseText(item.book, item.chapter, item.verse, activeTranslation).then((text) => {

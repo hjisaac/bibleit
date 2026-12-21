@@ -66,11 +66,8 @@ test.describe('Reader View Interactions', () => {
         JSON.stringify([
           {
             book: 'GEN',
-            bookName: 'Genesis',
             chapter: 1,
             verse: 3,
-            citation: 'Genesis 1:3',
-            text: 'God said, "Let there be light," and there was light.',
           },
         ]),
       );

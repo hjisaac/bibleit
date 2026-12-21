@@ -4,7 +4,7 @@ import { useStore } from '@nanostores/preact';
 
 import { getLocalizedBookName } from '@bibleit/engine';
 import type { AudioNarrator } from '../core/ports';
-import type { NarrationSegment, NarrationState, NarrationWordBoundary } from '../core/types';
+import type { NarrationSegment, NarrationState, NarrationWordBoundary, VerseRef } from '../core/types';
 import { loadBook, type ChapterVerse } from '../adapters/book-store';
 import type { SavedVerse } from './SavedView';
 import { i18n, $locale } from '../stores/i18n';
@@ -28,14 +28,7 @@ interface ReaderViewProps {
   narrationState?: NarrationState;
   savedVerses?: SavedVerse[];
   onOpenSelector: () => void;
-  onSaveVerse: (verse: {
-    book: string;
-    bookName: string;
-    chapter: number;
-    verse: number;
-    citation: string;
-    text: string;
-  }) => void;
+  onSaveVerse: (verse: VerseRef) => void;
   onToast: (msg: string) => void;
 }
 
@@ -216,15 +209,7 @@ export function ReaderView({
     if (!selectedVerse) return;
 
     triggerHaptic(20);
-    const citation = `${bookTitle} ${chapter}:${selectedVerse.num}`;
-    onSaveVerse({
-      book,
-      bookName: bookTitle,
-      chapter,
-      verse: selectedVerse.num,
-      citation,
-      text: selectedVerse.text,
-    });
+    onSaveVerse({ book, chapter, verse: selectedVerse.num });
     setSelectedVerse(null);
     setShowActions(false);
   };
