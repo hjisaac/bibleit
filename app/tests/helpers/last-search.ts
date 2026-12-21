@@ -3,6 +3,7 @@ import { getChunkKey } from '../../src/core/types';
 
 // Persisted searches hold only chunk pointers; this fake corpus supplies the text on re-hydration.
 export const corpus = new Map<string, string>();
+export const verses = new Map<string, string>();
 
 export function seedLastSearch(state: unknown): void {
   const search = state as StoredSearch;
@@ -15,5 +16,7 @@ export async function mockBookStore(importOriginal: () => Promise<Record<string,
     ...(await importOriginal()),
     resolvePassageText: async (book: string, start: [number, number], end: [number, number]) =>
       corpus.get(getChunkKey({ book, start, end })),
+    resolveVerseText: async (book: string, ch: number, v: number) =>
+      verses.get(`${book}:${ch}:${v}`),
   };
 }

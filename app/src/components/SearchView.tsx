@@ -110,52 +110,60 @@ interface ChunkSectionView {
   text: string;
 }
 
+function formatVerseScope(start: [number, number], end: [number, number]): string {
+  const isSameChapter = start[0] === end[0];
+  const isSameVerse = isSameChapter && start[1] === end[1];
+  if (isSameVerse) return `${start[1]}`;
+  if (isSameChapter) return `${start[1]}–${end[1]}`;
+  return `${start[0]}:${start[1]}–${end[0]}:${end[1]}`;
+}
+
 function getChunkSectionViews(
   p: ScoredPassage,
-  splitIdx?: number,
+  splitIndices?: number[],
   displayText?: string,
+  headingsMap?: Record<string, string>,
 ): ChunkSectionView[] {
+  const localize = (h?: string) => (h && headingsMap?.[h]) || h;
   const text = displayText ?? p.chunk.text;
   const headings = p.chunk.headings;
-  const isSameChapter = p.chunk.start[0] === p.chunk.end[0];
-  const isSameVerse = isSameChapter && p.chunk.start[1] === p.chunk.end[1];
-  const fullScope = isSameVerse
-    ? `${p.chunk.start[1]}`
-    : isSameChapter
-    ? `${p.chunk.start[1]}–${p.chunk.end[1]}`
-    : `${p.chunk.start[0]}:${p.chunk.start[1]}–${p.chunk.end[0]}:${p.chunk.end[1]}`;
+  const fullScope = formatVerseScope(p.chunk.start, p.chunk.end);
 
   if (!headings || headings.length <= 1) {
     return [
       {
-        heading: headings?.[0]?.[2],
+        heading: localize(headings?.[0]?.[2]),
         scope: fullScope,
         text,
       },
     ];
   }
 
-  // Multi-heading passages (e.g. Romans 13:8-14)
-  if (splitIdx && splitIdx > 0 && splitIdx < text.length) {
-    const h1 = headings[0]!;
-    const h2 = headings[1]!;
-    return [
-      {
-        heading: h1[2],
-        scope: `${p.chunk.start[1]}–${h2[1] - 1}`,
-        text: text.slice(0, splitIdx).trim(),
-      },
-      {
-        heading: h2[2],
-        scope: `${h2[1]}–${p.chunk.end[1]}`,
-        text: text.slice(splitIdx).trim(),
-      },
-    ];
+  // Multi-heading passages (2, 3, or 4 headings in corpus)
+  if (
+    splitIndices &&
+    splitIndices.length === headings.length - 1 &&
+    splitIndices.every((idx, i) => idx > (i === 0 ? 0 : splitIndices[i - 1]!) && idx < text.length)
+  ) {
+    return headings.map((h, i) => {
+      const startIdx = i === 0 ? 0 : splitIndices[i - 1]!;
+      const endIdx = i === headings.length - 1 ? text.length : splitIndices[i]!;
+      const secStart: [number, number] = i === 0 ? p.chunk.start : [h[0], h[1]];
+      const nextH = headings[i + 1];
+      const secEnd: [number, number] = nextH
+        ? [nextH[0], Math.max(1, nextH[1] - 1)]
+        : p.chunk.end;
+      return {
+        heading: localize(h[2]),
+        scope: formatVerseScope(secStart, secEnd),
+        text: text.slice(startIdx, endIdx).trim(),
+      };
+    });
   }
 
   return [
     {
-      heading: headings[0]![2],
+      heading: localize(headings[0]![2]),
       scope: fullScope,
       text,
     },
@@ -212,7 +220,22 @@ export function SearchView({
   const [surroundingVerses, setSurroundingVerses] = useState<
     Record<string, { prev?: string; next?: string }>
   >({});
-  const [splitPoints, setSplitPoints] = useState<Record<string, number>>({});
+  const [splitPoints, setSplitPoints] = useState<Record<string, number[]>>({});
+  const [headingsMap, setHeadingsMap] = useState<Record<string, string> | undefined>(undefined);
+
+  useEffect(() => {
+    if (currentLocale !== 'fr') {
+      setHeadingsMap(undefined);
+      return;
+    }
+    let cancelled = false;
+    void import('../locales/headings.fr.json').then((mod) => {
+      if (!cancelled) setHeadingsMap(mod.default);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentLocale]);
 
   const getDisplayText = (p: ScoredPassage): string =>
     localizedTexts[`${activeTranslation}:${getChunkKey(p.chunk)}`] ?? p.chunk.text;
@@ -504,16 +527,23 @@ export function SearchView({
       const key = getChunkKey(p.chunk);
       const cacheKey = `${activeTranslation}:${key}`;
       if (splitPoints[cacheKey] !== undefined) continue;
-      const displayText =
-        localizedTexts[cacheKey] ?? p.chunk.text;
-      const h2 = p.chunk.headings![1]!;
-      void resolveVerseText(p.chunk.book, h2[0], h2[1], activeTranslation).then((vText) => {
-        if (!isSubscribed || !vText) return;
-        const snippet = vText.trim().slice(0, 20);
-        const idx = displayText.indexOf(snippet);
-        if (idx > 0) {
-          setSplitPoints((prev) => ({ ...prev, [cacheKey]: idx }));
+      const displayText = localizedTexts[cacheKey] ?? p.chunk.text;
+      const boundaryHeadings = p.chunk.headings!.slice(1);
+      void Promise.all(
+        boundaryHeadings.map((h) => resolveVerseText(p.chunk.book, h[0], h[1], activeTranslation)),
+      ).then((vTexts) => {
+        if (!isSubscribed) return;
+        const indices: number[] = [];
+        let searchFrom = 1;
+        for (const vText of vTexts) {
+          if (!vText) return;
+          const snippet = vText.trim().slice(0, 20);
+          const idx = displayText.indexOf(snippet, searchFrom);
+          if (idx <= 0) return;
+          indices.push(idx);
+          searchFrom = idx + 1;
         }
+        setSplitPoints((prev) => ({ ...prev, [cacheKey]: indices }));
       });
     }
 
@@ -1109,7 +1139,7 @@ export function SearchView({
           const isExpanded = expandedCardKey === chunkKey;
           const refString = formatCitation(p.chunk.book, p.chunk.start, p.chunk.end, currentLocale);
           const displayText = getDisplayText(p);
-          const sections = getChunkSectionViews(p, splitPoints[transKey], displayText);
+          const sections = getChunkSectionViews(p, splitPoints[transKey], displayText, headingsMap);
 
           const isSaved =
             savedVerses?.some(

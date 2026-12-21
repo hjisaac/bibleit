@@ -615,6 +615,61 @@ describe('SearchView Result Cards & User Actions', () => {
       );
     });
   });
+
+  it('localizes pericope headings to French when locale is fr', async () => {
+    const { $isMultilingualEnabled, $localeSetting } = await import('../src/stores/i18n');
+    const prevMulti = $isMultilingualEnabled.get();
+    const prevLocale = $localeSetting.get();
+    $isMultilingualEnabled.set(true);
+    $localeSetting.set('fr');
+
+    try {
+      renderSearchView();
+      expect(await screen.findByText('Réjouissez-vous dans le Seigneur')).toBeDefined();
+    } finally {
+      $localeSetting.set(prevLocale);
+      $isMultilingualEnabled.set(prevMulti);
+    }
+  });
+
+  it('renders all headings for passages with 3 or more headings', async () => {
+    const { verses } = await import('./helpers/last-search');
+    verses.set('MAT:5:13', 'You are the salt of the earth.');
+    verses.set('MAT:5:14', 'You are the light of the world.');
+
+    const threeHeadingPassage: ScoredPassage = {
+      chunk: {
+        id: 5001,
+        book: 'MAT',
+        start: [5, 1],
+        end: [5, 16],
+        headings: [
+          [5, 1, 'The Beatitudes'],
+          [5, 13, 'Salt of the Earth'],
+          [5, 14, 'Light of the World'],
+        ],
+        text: 'Seeing the multitudes, he went up onto the mountain. You are the salt of the earth. You are the light of the world.',
+      },
+      score: 0.92,
+      source: 'semantic',
+    };
+
+    retrieveSpy.mockResolvedValueOnce({
+      query: 'salt and light',
+      passages: [threeHeadingPassage],
+      sources: { reference: [], lexical: [], semantic: [threeHeadingPassage] },
+      parsedRefs: [],
+    });
+
+    renderSearchView({ isAiEnabled: false });
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.input(input, { target: { value: 'salt and light' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(await screen.findByText('The Beatitudes')).toBeDefined();
+    expect(await screen.findByText('Salt of the Earth')).toBeDefined();
+    expect(await screen.findByText('Light of the World')).toBeDefined();
+  });
 });
 
 
